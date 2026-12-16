@@ -46,7 +46,6 @@ public abstract class RezeroSwerveOpMode implements OpMode {
   private final DoublePublisher[] m_offsetPub = new DoublePublisher[4];
   private final StringPublisher[] m_resultPub = new StringPublisher[4];
   private final StringEntry m_modulesEntry;
-  private final String m_readyMessage;
 
   /**
    * @param readyMessage shown in {@code /Pit/Rezero/Status} while waiting to be enabled.
@@ -65,7 +64,6 @@ public abstract class RezeroSwerveOpMode implements OpMode {
     }
     m_modulesEntry = table.getStringTopic("Modules").getEntry("ALL");
     m_modulesEntry.setDefault("ALL"); // keeps whatever you typed last time
-    m_readyMessage = readyMessage;
     m_statusPub.set(readyMessage + " (Modules: " + m_modulesEntry.get() + ")");
 
     // Only bound while this op mode is selected.
