@@ -1,19 +1,15 @@
 package frc.robot.opmodes.utility;
 
-import static org.wpilib.units.Units.Seconds;
-
 import com.revrobotics.REVLibError;
 import frc.robot.Constants.DriveConstants;
 import frc.robot.Robot;
 import frc.robot.mechanisms.Drive;
 import frc.robot.mechanisms.MAXSwerveModule;
-import java.util.OptionalDouble;
 import org.wpilib.command3.Command;
 import org.wpilib.command3.Coroutine;
 import org.wpilib.command3.Trigger;
 import org.wpilib.driverstation.DriverStationErrors;
 import org.wpilib.driverstation.RobotState;
-import org.wpilib.math.util.MathUtil;
 import org.wpilib.networktables.DoublePublisher;
 import org.wpilib.networktables.NetworkTable;
 import org.wpilib.networktables.NetworkTableInstance;
@@ -34,12 +30,6 @@ import org.wpilib.opmode.OpMode;
  * {@code FL} or {@code FL,BR}. Handy when you only have one jig.
  */
 public abstract class RezeroSwerveOpMode implements OpMode {
-  /** How long to wait after a config write for the next absolute-encoder status frame. */
-  private static final double SETTLE_SECONDS = 0.3;
-
-  /** How close (rotations) a verified reading must be to the target: 0.002 rot = 0.7 degrees. */
-  private static final double TOLERANCE_ROT = 0.002;
-
   private final Drive m_drive;
   private final StringPublisher m_statusPub;
   private final DoublePublisher[] m_readingDegPub = new DoublePublisher[4];
@@ -167,60 +157,27 @@ public abstract class RezeroSwerveOpMode implements OpMode {
         .named("Pit.RezeroSwerve");
   }
 
-  /**
-   * Find, verify and persist the zero offset that makes this module's encoder read {@code
-   * targetRot} at its current (aligned) position.
-   *
-   * <p>REV defines the zero offset in the encoder's raw, non-inverted frame, while we read the
-   * inverted value. Rather than rely on that detail, we measure with a zero offset of 0, try the
-   * candidate offsets for both conventions, and keep the one whose read-back actually matches.
-   */
-  private String rezeroModule(Coroutine coroutine, MAXSwerveModule module, double targetRot) {
-    double originalOffset = module.getZeroOffset();
+  /** Find, verify and save the offset that makes this module's encoder read {@code targetRot}. */
+  private static String rezeroModule(
+      Coroutine coroutine, MAXSwerveModule module, double targetRot) {
+    return AbsoluteEncoderRezero.rezero(
+        coroutine,
+        new AbsoluteEncoderRezero.ZeroableEncoder() {
+          @Override
+          public double reading() {
+            return module.getAbsoluteRotations();
+          }
 
-    REVLibError err = module.setZeroOffset(0.0, false);
-    if (err != REVLibError.kOk) {
-      return "ERROR clearing offset: " + err;
-    }
-    coroutine.wait(Seconds.of(SETTLE_SECONDS));
-    double reading = module.getAbsoluteRotations();
-    if (Double.isNaN(reading)) {
-      module.setZeroOffset(originalOffset, false);
-      return "ERROR: no absolute encoder reading (check encoder cable)";
-    }
+          @Override
+          public double zeroOffset() {
+            return module.getZeroOffset();
+          }
 
-    // Candidate offsets for "reading = raw - offset" and "reading = offset - raw" conventions.
-    double[] candidates = {
-      reading - targetRot, // non-inverted semantics
-      (1.0 - reading) - targetRot, // offset in raw frame with an inverted reading
-      reading + targetRot,
-      (1.0 - reading) + targetRot
-    };
-    OptionalDouble chosen = OptionalDouble.empty();
-    for (double candidate : candidates) {
-      module.setZeroOffset(candidate, false);
-      coroutine.wait(Seconds.of(SETTLE_SECONDS));
-      double check = module.getAbsoluteRotations();
-      if (Math.abs(MathUtil.inputModulus(check - targetRot, -0.5, 0.5)) < TOLERANCE_ROT) {
-        chosen = OptionalDouble.of(MAXSwerveModule.wrapRotations(candidate));
-        break;
-      }
-    }
-
-    if (chosen.isEmpty()) {
-      module.setZeroOffset(originalOffset, false);
-      return "ERROR: could not verify a new offset; restored the old one ("
-          + String.format("%.4f", originalOffset)
-          + "). Was the wheel moving?";
-    }
-
-    err = module.setZeroOffset(chosen.getAsDouble(), true); // burn to flash
-    if (err != REVLibError.kOk) {
-      return "ERROR saving to flash: " + err;
-    }
-    coroutine.wait(Seconds.of(SETTLE_SECONDS));
-    return String.format(
-        "OK offset %.4f -> %.4f rot (reads %.1f deg)",
-        originalOffset, chosen.getAsDouble(), module.getAbsoluteRotations() * 360.0);
+          @Override
+          public REVLibError setZeroOffset(double offsetRotations, boolean persist) {
+            return module.setZeroOffset(offsetRotations, persist);
+          }
+        },
+        targetRot);
   }
 }

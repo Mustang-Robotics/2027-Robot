@@ -50,6 +50,8 @@ src/main/java/frc/robot/
   mechanisms/
     Drive.java                   Commands v3 Mechanism: kinematics, pose estimator, drive commands
     MAXSwerveModule.java         SPARK Flex + SPARK MAX config/control, zero-offset helpers
+    ElevatorArm.java             Elevator + arm placed by (x, y) with inverse kinematics
+    ElevatorArmGains.java        Elevator/arm gains in human units (live-tunable)
     SwerveGains.java             Gains in human units, plus conversion to SPARK native units
   vision/
     PhotonVisionLocalizer.java   Multi-tag / lowest-ambiguity estimates, distance-scaled std devs
@@ -60,10 +62,12 @@ src/main/java/frc/robot/
     teleop/DriveTeleop.java      "Drive"
     auto/                        "Do Nothing", "BLine Example"
     utility/                     "Pit: Rezero (REV jig)", "Pit: Rezero (wheels forward)",
-                                 "Pit: Tune Swerve", "Pit: Coast Drive", "Carpet: Wheel Diameter"
+                                 "Pit: Tune Swerve", "Pit: Coast Drive", "Carpet: Wheel Diameter",
+                                 "Pit: Rezero Arm", "Pit: Tune Elevator + Arm"
 src/main/deploy/
   autos/config.json, paths/*.json  BLine editor project
-src/test/java/frc/robot/RobotSimTest.java, mechanisms/DriveLimiterTest.java
+src/test/java/frc/robot/RobotSimTest.java, mechanisms/DriveLimiterTest.java,
+  mechanisms/ElevatorArmKinematicsTest.java
 ```
 
 ### How Commands v3 + OpModes are wired
@@ -298,6 +302,101 @@ SPARK CAN traffic to `.revlog` files in the same place.
 
 Open both in **AdvantageScope** (File → Open Logs; you can open a `.wpilog` and `.revlog` together).
 **Use a USB stick**: it's the easiest way to get logs off the robot.
+
+## Elevator + arm
+
+`ElevatorArm` places the end effector at a point (x forward from robot center, y up from the
+floor, in meters) using inverse kinematics. Each joint follows its own motion profile, and the
+faster joint is slowed so both finish together. Settings are in `Constants.ElevatorArmConstants`.
+
+**Commands** (none are bound to buttons yet; bind them in an op mode for the season's game):
+- `moveTo(x, y)`: moves there and finishes on arrival. If the point can't be reached it ends right
+  away and sets `/ElevatorArm/LastTargetReachable` to false.
+- `moveToJoints(elevatorM, armRad)`: for poses like stow, where IK isn't needed.
+- `nudgeCommand(dx, dy)`: moves the target by a small amount, e.g. on a D-pad press.
+
+Between commands it holds the last goal. While disabled it follows where the mechanism actually is,
+so it never jumps on enable.
+
+**Safety:**
+- Targets outside the joint limits, or whose final pose would break the collision rule (arm below
+  `ARM_SAFE_MIN_RAD` with the elevator below `ELEVATOR_SAFE_HEIGHT_M`), are rejected.
+- While moving, the arm is held at or above the safe angle until the elevator clears the safe
+  height.
+- Elevator soft limits are also set on the SPARK as a backup.
+- If the arm encoder stops responding, the arm motor stops and a HIGH alert goes up.
+- Both motors are in brake mode, including while disabled, so the elevator doesn't drop fast when
+  the robot disables. Only the Tune op mode can switch them to coast. Brake slows a fall but can't hold a heavy elevator up
+  indefinitely.
+
+**Homing the elevator.** The elevator only has the NEO's built-in encoder, which counts from wherever
+it was at boot. `homeElevatorCommand()` fixes a wrong zero the way the 2026 robot did: it raises the
+arm clear, drives down gently (−1.8 V, 10 A current limit, bottom soft limit off) until the elevator
+stops on the bottom, and zeros there. It gives up after 5 s and keeps the old zero. Run it after a
+code restart with the elevator up, or from the Tune op mode (`Test/Mode = home`). Bind it to a
+driver or operator button for matches.
+
+If the elevator's SPARK reboots mid-match, its count restarts at 0, so the position is lost. The
+code detects this: the elevator holds where it is, `/ElevatorArm/ElevatorHomed` goes false, a HIGH
+alert goes up, and new goals are refused until it's homed. Either SPARK also gets its live
+(tuned) settings re-sent after a reboot.
+
+**Before the first run:**
+- **The elevator should be fully down when the robot code starts.** Its encoder is zeroed at
+  boot. If it wasn't, home it.
+- Set `ARM_THROUGH_BORE_ENCODER_V2` to match the arm's encoder (`false` = original Through Bore).
+- Zero the arm's absolute encoder with **Pit: Rezero Arm**. Like the swerve zeros, it survives the
+  boot reset.
+- Measure the gearing and geometry in `Constants`, and check that positive motor output and the
+  arm encoder both go up.
+- Tune the feedforward and P gains with **Pit: Tune Elevator + Arm**; all values are
+  placeholders.
+
+Telemetry is under `/ElevatorArm/`: target, goals, profile setpoints, measured height, angle and
+velocity, applied volts, current, and `AtGoal`.
+
+### Pit: Rezero Arm (Utility op mode)
+
+1. While disabled, set the arm exactly horizontal (check with a level) and keep it there: rest it on
+   a block or have someone hold it.
+2. Enable. The arm motor switches off (brake mode) while the elevator holds. The new offset is
+   measured, checked, and saved to the SPARK MAX like REV Hardware Client would.
+3. When `/Pit/RezeroArm/Status` says Done, disable. `/Pit/RezeroArm/ArmReadingDeg` should read 0.
+
+### Pit: Tune Elevator + Arm (Utility op mode)
+
+**Clear the area: the mechanism moves.** Open `/Tuning/ElevatorArm` in a dashboard and graph the
+measured vs setpoint values under `/ElevatorArm`.
+
+- **Gains** (`Gains/Elevator/*`, `Gains/Arm/*`): PID, feedforward and motion limits, in the same
+  units as `Constants`. Edits apply within one loop and last until the robot code restarts. Set
+  `PrintGains` to print lines to paste into `Constants`; `ResetToCodeDefaults` restores them.
+- **Tests** (`Test/Mode`):
+  - `setpoint`: moves to `ElevatorA_m` / `ArmA_deg`. With `SquareWave` on, alternates with
+    `ElevatorB_m` / `ArmB_deg` every `SquareWavePeriodSec` so you can see the step response.
+  - `elevator_voltage`: applies `ElevatorVolts` to the elevator while the arm holds.
+  - `arm_voltage`: applies `ArmVolts` to the arm while the elevator holds.
+  - `home`: homes the elevator once, then switches `Mode` to `hold`.
+  - `hold`: holds position.
+
+  Voltage tests are capped at ±6 V and stop at the joint limits and the collision zone.
+- **Brake/coast** (`ElevatorBrake`, `ArmBrake`): switch either motor to coast to move it by hand
+  while disabled, or to compare profile tracking in brake vs coast. **In coast, a raised elevator
+  or arm can drop when disabled**, so support it first. The choice lasts through enable/disable
+  while this op mode stays selected. Selecting any other op mode puts both back in brake, and
+  selecting this one again starts in brake.
+
+**Suggested order:**
+1. **kG and kS** with the voltage tests. Raise the voltage until the joint just starts to creep up
+   (Vup), then lower it until it just creeps down (Vdown). kG = (Vup + Vdown) / 2 and
+   kS = (Vup − Vdown) / 2. Do the arm starting from horizontal.
+2. **kV:** with kS and kG set, apply a steady voltage and read the velocity once it's steady.
+   kV = (V − kS − kG) / velocity, going up. The elevator velocity is in m/s; for the arm, convert
+   `/ElevatorArm/ArmVelocity_degps` to rad/s and do this near horizontal.
+3. **P (then D):** `setpoint` mode with `SquareWave` on. Raise P until each joint tracks its profile
+   setpoint closely without oscillating; add a little D if it rings.
+4. **Motion limits:** raise the max velocity and acceleration until moves are as fast as the
+   mechanism handles cleanly.
 
 ## Autonomous
 

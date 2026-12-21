@@ -18,6 +18,7 @@ import org.wpilib.hardware.hal.RobotMode;
 import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.util.MathUtil;
+import org.wpilib.networktables.NetworkTableInstance;
 import frc.robot.mechanisms.MAXSwerveModule;
 import org.wpilib.simulation.DriverStationSim;
 import org.wpilib.simulation.SimHooks;
@@ -95,7 +96,9 @@ class RobotSimTest {
           "Pit: Rezero (wheels forward)",
           "Pit: Tune Swerve",
           "Pit: Coast Drive",
-          "Carpet: Wheel Diameter"
+          "Carpet: Wheel Diameter",
+          "Pit: Rezero Arm",
+          "Pit: Tune Elevator + Arm"
         }) {
       assertTrue(names.contains(expected), "missing op mode " + expected + " in " + names);
     }
@@ -120,6 +123,154 @@ class RobotSimTest {
     select(RobotMode.UTILITY, "Pit: Tune Swerve");
     enableFor(0.5);
     assertTrue(m_robotThread.isAlive(), "robot thread died");
+  }
+
+  @Test
+  void elevatorArmReachesTargetWithoutBreakingCollisionRule() {
+    var arm = m_robot.elevatorArm;
+    select(RobotMode.TELEOPERATED, "Drive");
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    SimHooks.stepTiming(0.1);
+
+    // Starts at elevator 0, arm horizontal. Target: arm down at -30 deg, elevator ~0.55 m. The arm
+    // must wait above -10 deg until the elevator clears 0.25 m.
+    double x = 0.10 + 0.60 * Math.cos(Math.toRadians(30));
+    double y = 0.60;
+    assertTrue(arm.setTarget(x, y), "target should be reachable");
+    assertTrue(!arm.setTarget(5.0, 1.0), "far target should be rejected");
+
+    double elevFinishedAt = -1;
+    double armFinishedAt = -1;
+    for (double t = 0; t < 3.0; t += 0.02) {
+      assertTrue(m_robotThread.isAlive(), "robot thread died (see stderr)");
+      SimHooks.stepTiming(0.02);
+      double h = arm.getElevatorHeightM();
+      double deg = Math.toDegrees(arm.getArmAngleRad());
+      if (h < 0.25 - 0.01) {
+        assertTrue(deg > -10.5, "arm at " + deg + " deg with elevator at " + h + " m");
+      }
+      if (elevFinishedAt < 0 && Math.abs(h - 0.55) < 0.005) {
+        elevFinishedAt = t;
+      }
+      if (armFinishedAt < 0 && Math.abs(deg + 30) < 0.5) {
+        armFinishedAt = t;
+      }
+    }
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.notifyNewData();
+    SimHooks.stepTiming(0.1);
+
+    System.out.printf(
+        "ElevatorArm: elevator done at %.2f s, arm done at %.2f s, end %.3f m / %.1f deg%n",
+        elevFinishedAt, armFinishedAt, arm.getElevatorHeightM(),
+        Math.toDegrees(arm.getArmAngleRad()));
+    assertEquals(0.55, arm.getElevatorHeightM(), 0.005);
+    assertEquals(-30, Math.toDegrees(arm.getArmAngleRad()), 0.5);
+    assertTrue(elevFinishedAt > 0 && armFinishedAt > 0, "both joints should finish");
+  }
+
+  @Test
+  void rezeroArmMakesTheLevelArmReadZero() {
+    var arm = m_robot.elevatorArm;
+    // The arm is physically level, but its stored zero is off by 0.07 rot (25 deg).
+    arm.simSetRawArmRotations(arm.getArmZeroOffset() + 0.07);
+    select(RobotMode.UTILITY, "Pit: Rezero Arm");
+    SimHooks.stepTiming(0.1);
+    assertEquals(25.2, Math.toDegrees(arm.getArmAngleRad()), 0.5, "precondition: wrong zero");
+    enableFor(3.0);
+    System.out.println("Rezero arm: offset now " + arm.getArmZeroOffset());
+    assertEquals(0.0, Math.toDegrees(arm.getArmAngleRad()), 0.7);
+  }
+
+  @Test
+  void tuneElevatorArmAppliesGainsAndRunsTests() {
+    var arm = m_robot.elevatorArm;
+    var nt = NetworkTableInstance.getDefault();
+    select(RobotMode.UTILITY, "Pit: Tune Elevator + Arm");
+    String root = "/Tuning/ElevatorArm/";
+    nt.getEntry(root + "Test/Mode").setString("setpoint");
+    nt.getEntry(root + "Test/ElevatorA_m").setDouble(0.5);
+    nt.getEntry(root + "Test/ArmA_deg").setDouble(20.0);
+    nt.getEntry(root + "Gains/Elevator/kG_volts").setDouble(0.5);
+    enableFor(3.0);
+    assertEquals(0.5, arm.getGains().elevatorKg(), 1e-9, "gain edit should apply");
+    assertEquals(0.5, arm.getElevatorHeightM(), 0.005);
+    assertEquals(20.0, Math.toDegrees(arm.getArmAngleRad()), 0.5);
+
+    // Voltage test runs (the ideal sim doesn't move a voltage-driven joint).
+    nt.getEntry(root + "Test/Mode").setString("elevator_voltage");
+    nt.getEntry(root + "Test/ElevatorVolts").setDouble(2.0);
+    enableFor(0.5);
+    nt.getEntry(root + "Test/Mode").setString("arm_voltage");
+    nt.getEntry(root + "Test/ArmVolts").setDouble(-2.0);
+    enableFor(0.5);
+
+    nt.getEntry(root + "Gains/ResetToCodeDefaults").setBoolean(true);
+    SimHooks.stepTiming(0.1);
+    assertEquals(
+        frc.robot.mechanisms.ElevatorArmGains.defaults(), arm.getGains(), "reset to defaults");
+    nt.getEntry(root + "Test/Mode").setString("setpoint");
+  }
+
+  @Test
+  void elevatorRebootRequiresHomingAndHomingRecovers() {
+    var arm = m_robot.elevatorArm;
+    var nt = NetworkTableInstance.getDefault();
+    String root = "/Tuning/ElevatorArm/";
+
+    // Raise the elevator to 0.5 m, then its SPARK reboots: the count restarts at 0 up there.
+    select(RobotMode.UTILITY, "Pit: Tune Elevator + Arm");
+    nt.getEntry(root + "Test/Mode").setString("setpoint");
+    nt.getEntry(root + "Test/SquareWave").setBoolean(false);
+    nt.getEntry(root + "Test/ElevatorA_m").setDouble(0.5);
+    nt.getEntry(root + "Test/ArmA_deg").setDouble(20.0);
+    enableFor(2.0);
+    assertEquals(0.5, arm.getElevatorHeightM(), 0.005);
+    arm.simRebootElevatorSpark(0.5);
+    SimHooks.stepTiming(0.1);
+    assertTrue(!arm.isElevatorHomed(), "reboot should mark the elevator not homed");
+    assertEquals(0.0, arm.getElevatorHeightM(), 0.005, "encoder restarted at 0");
+    assertTrue(!arm.setJointGoals(0.3, 0.0), "goals must be refused until homed");
+
+    // Home it from the tune op mode: drives down to the real bottom (0.5 m below), zeros there.
+    nt.getEntry(root + "Test/Mode").setString("home");
+    enableFor(4.0);
+    assertTrue(arm.isElevatorHomed(), "homing should succeed");
+    assertEquals("hold", nt.getEntry(root + "Test/Mode").getString(""));
+
+    // Now a 0.3 m goal really is 0.3 m.
+    nt.getEntry(root + "Test/Mode").setString("setpoint");
+    nt.getEntry(root + "Test/ElevatorA_m").setDouble(0.3);
+    enableFor(2.0);
+    assertEquals(0.3, arm.getElevatorHeightM(), 0.005);
+  }
+
+  @Test
+  void tuneElevatorArmCoastSwitchOnlyLastsWhileSelected() {
+    var arm = m_robot.elevatorArm;
+    var nt = NetworkTableInstance.getDefault();
+    String root = "/Tuning/ElevatorArm/";
+    select(RobotMode.UTILITY, "Pit: Tune Elevator + Arm");
+    nt.getEntry(root + "Test/Mode").setString("hold");
+    assertTrue(arm.isElevatorBrake() && arm.isArmBrake(), "starts in brake");
+
+    nt.getEntry(root + "ArmBrake").setBoolean(false);
+    SimHooks.stepTiming(0.1);
+    assertTrue(!arm.isArmBrake() && arm.isElevatorBrake(), "arm coasts, elevator still brakes");
+
+    // Enable/disable rebuilds the op mode; the choice must survive that.
+    enableFor(0.5);
+    assertTrue(!arm.isArmBrake(), "coast should survive an enable/disable cycle");
+
+    // Another op mode puts it back in brake, and coming back starts in brake.
+    select(RobotMode.UTILITY, "Pit: Rezero Arm");
+    assertTrue(arm.isArmBrake(), "other op modes are brake");
+    select(RobotMode.UTILITY, "Pit: Tune Elevator + Arm");
+    SimHooks.stepTiming(0.1);
+    assertTrue(arm.isArmBrake(), "reselecting starts in brake");
+    assertTrue(nt.getEntry(root + "ArmBrake").getBoolean(false), "dashboard shows brake again");
+    nt.getEntry(root + "Test/Mode").setString("setpoint");
   }
 
   @Test

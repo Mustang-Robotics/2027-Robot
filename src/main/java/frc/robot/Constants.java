@@ -161,6 +161,92 @@ public final class Constants {
     }
   }
 
+  /**
+   * Elevator + arm (end effector placed by inverse kinematics). Everything marked TODO must be
+   * measured or tuned on the robot.
+   *
+   * <p>Coordinates: x = forward from robot center, y = up from the floor (meters). Arm angle is
+   * from horizontal, positive = up (radians).
+   */
+  public static final class ElevatorArmConstants {
+    // ---- CAN (own bus, so a broken wire here can't take down the drivetrain) ----
+    // TODO: set to how it's wired. CAN IDs only need to be unique within a bus.
+    public static final CANPort CAN_BUS = CANPort.CAN_S2;
+    public static final int ELEVATOR_CAN_ID = 30;
+    public static final int ARM_CAN_ID = 31;
+
+    // ---- Motors (NEOs on SPARK MAXes) ----
+    public static final boolean ELEVATOR_MOTOR_INVERTED = false; // TODO: positive must go up
+    public static final boolean ARM_MOTOR_INVERTED = false; // TODO: positive must go up
+    /** Arm absolute encoder: must read increasing as the arm goes up. */
+    public static final boolean ARM_ENCODER_INVERTED = false; // TODO
+    /** true = REV Through Bore Encoder V2, false = original Through Bore (V1). */
+    public static final boolean ARM_THROUGH_BORE_ENCODER_V2 = false;
+    public static final int ELEVATOR_CURRENT_LIMIT_A = 40;
+    public static final int ARM_CURRENT_LIMIT_A = 40;
+
+    // ---- Elevator gearing (REVLib 2027 has no conversion factors, so the code converts) ----
+    // TODO: measure. Example: 5:1 gearbox driving a 22-tooth #25 chain sprocket (0.25 in pitch).
+    public static final double ELEVATOR_GEAR_REDUCTION = 5.0;
+    public static final double ELEVATOR_SPROCKET_CIRCUMFERENCE_M = Units.inchesToMeters(22 * 0.25);
+    /** Carriage travel per sprocket travel: 1 for a single stage or cascade carriage, etc. */
+    public static final double ELEVATOR_RIGGING_MULTIPLIER = 1.0;
+    public static final double ELEVATOR_METERS_PER_MOTOR_ROTATION =
+        ELEVATOR_SPROCKET_CIRCUMFERENCE_M * ELEVATOR_RIGGING_MULTIPLIER / ELEVATOR_GEAR_REDUCTION;
+
+    // ---- Homing (2026 robot's method: drive down gently on a low current limit until it stalls) ----
+    public static final double ELEVATOR_HOMING_VOLTS = -1.8; // about the 2026 robot's -0.15 duty
+    public static final int ELEVATOR_HOMING_CURRENT_LIMIT_A = 10;
+    /** Below this speed (m/s) the elevator counts as stopped on the bottom. */
+    public static final double ELEVATOR_HOMING_STALL_MPS = 0.01;
+    /** How long it must stay stopped before zeroing. */
+    public static final double ELEVATOR_HOMING_STALL_SEC = 0.25;
+    /** Give up (and keep the old zero) if it hasn't stalled by then. */
+    public static final double ELEVATOR_HOMING_TIMEOUT_SEC = 5.0;
+
+    // ---- Geometry (TODO: measure) ----
+    public static final double ARM_LENGTH_M = 0.60; // pivot to end effector
+    public static final double PIVOT_X0_M = 0.10; // pivot x when the elevator is at 0
+    public static final double PIVOT_Y0_M = 0.35; // pivot y when the elevator is at 0
+
+    // ---- Joint limits ----
+    public static final double ELEVATOR_MIN_M = 0.0;
+    public static final double ELEVATOR_MAX_M = 1.20;
+    public static final double ARM_MIN_RAD = Math.toRadians(-60);
+    public static final double ARM_MAX_RAD = Math.toRadians(100);
+
+    // Collision rule: while the elevator is below this height, the arm may not go below this angle
+    // (e.g. it would hit the bumpers or frame).
+    public static final double ELEVATOR_SAFE_HEIGHT_M = 0.25;
+    public static final double ARM_SAFE_MIN_RAD = Math.toRadians(-10);
+
+    // ---- Motion profile limits (the faster joint is slowed so both finish together) ----
+    public static final double ELEVATOR_MAX_VELOCITY_MPS = 1.5;
+    public static final double ELEVATOR_MAX_ACCEL_MPS2 = 4.0;
+    public static final double ARM_MAX_VELOCITY_ROT_PER_S = 0.75;
+    public static final double ARM_MAX_ACCEL_ROT_PER_S2 = 2.0;
+
+    // ---- Feedforward (TODO: tune). Run on the robot code and sent to the SPARK in volts. ----
+    // Elevator: kS V, kG V, kV V/(m/s), kA V/(m/s^2).
+    public static final double ELEVATOR_KS = 0.05;
+    public static final double ELEVATOR_KG = 0.35;
+    public static final double ELEVATOR_KV = 3.0;
+    public static final double ELEVATOR_KA = 0.05;
+    // Arm: kS V, kG V (holding horizontal), kV V/(rad/s), kA V/(rad/s^2).
+    public static final double ARM_KS = 0.05;
+    public static final double ARM_KG = 0.20;
+    public static final double ARM_KV = 0.126 / (2 * Math.PI);
+    public static final double ARM_KA = 0.0;
+
+    // ---- PID on the SPARKs (TODO: tune). Output is duty cycle (-1..1). ----
+    /** Duty cycle per meter of elevator error. */
+    public static final double ELEVATOR_P = 2.0;
+    public static final double ELEVATOR_D = 0.0;
+    /** Duty cycle per radian of arm error. */
+    public static final double ARM_P = 1.0;
+    public static final double ARM_D = 0.0;
+  }
+
   /** BLine path following constants. */
   public static final class AutoConstants {
 

@@ -4,6 +4,7 @@ import frc.robot.Constants.OIConstants;
 import frc.robot.Constants.VisionConstants;
 import frc.robot.auto.BLineFollower;
 import frc.robot.mechanisms.Drive;
+import frc.robot.mechanisms.ElevatorArm;
 import frc.robot.vision.PhotonVisionLocalizer;
 import frc.robot.vision.QuestNavLocalizer;
 import org.wpilib.command3.Scheduler;
@@ -33,6 +34,7 @@ public class Robot extends OpModeRobot {
   }
 
   public final Drive drive = new Drive();
+  public final ElevatorArm elevatorArm = new ElevatorArm();
   public final QuestNavLocalizer questNav = new QuestNavLocalizer(drive);
   public final PhotonVisionLocalizer photonVision = new PhotonVisionLocalizer(drive);
   public final BLineFollower bline = new BLineFollower(drive);
@@ -44,6 +46,8 @@ public class Robot extends OpModeRobot {
   public Robot() {
     // Safe global default: stop the drive whenever nothing else is using it.
     drive.setDefaultCommand(drive.idle());
+    // The elevator/arm keeps holding its last goal while idle (its loop runs in periodic()).
+    elevatorArm.setDefaultCommand(elevatorArm.idle());
     // Good multi-tag poses seed the robot pose and keep QuestNav honest (2026 robot behavior).
     photonVision.onMultiTagPose(questNav::onVisionPose);
   }
@@ -60,6 +64,9 @@ public class Robot extends OpModeRobot {
 
     // 2. Poll triggers and run commands.
     m_scheduler.run();
+
+    // 3. Mechanisms whose control loop follows the goal a command just set.
+    elevatorArm.periodic();
   }
 
   @Override
